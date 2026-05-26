@@ -2362,6 +2362,7 @@
       else if (!$('modal-bot-logs').classList.contains('hidden')) closeLogsModal();
       else if (!$('modal-bot-env').classList.contains('hidden')) closeEnvModal();
       else if (!$('modal-manage-lock').classList.contains('hidden')) closeManageLockModal();
+      else if (!$('modal-confirm-delete').classList.contains('hidden')) $('confirm-delete-cancel').click();
     });
 
     $('modal-manage-lock-x').onclick = () => closeManageLockModal();
@@ -3147,12 +3148,26 @@
       loadBots();
     }
 
-    async function deleteBot(id) {
-      if (!confirm('Xóa bot, dừng PM2 và xóa thư mục?')) return;
-      const r = await api('/bots/' + id, { method: 'DELETE' });
-      const d = await r.json();
-      if (!d.success) alert(d.message || 'Lỗi');
-      loadBots();
+    function deleteBot(id) {
+      const backdrop = $('modal-confirm-delete');
+      backdrop.classList.remove('hidden');
+      backdrop.setAttribute('aria-hidden', 'false');
+      const doClose = () => {
+        backdrop.classList.add('hidden');
+        backdrop.setAttribute('aria-hidden', 'true');
+        $('confirm-delete-ok').onclick = null;
+        $('confirm-delete-cancel').onclick = null;
+        backdrop.onclick = null;
+      };
+      $('confirm-delete-cancel').onclick = doClose;
+      backdrop.onclick = (e) => { if (e.target === backdrop) doClose(); };
+      $('confirm-delete-ok').onclick = async () => {
+        doClose();
+        const r = await api('/bots/' + id, { method: 'DELETE' });
+        const d = await r.json();
+        if (!d.success) alert(d.message || 'Lỗi');
+        loadBots();
+      };
     }
 
     $('btn-create').onclick = async () => {
@@ -3456,5 +3471,15 @@
       startPoll();
     })();
   </script>
+  <div id="modal-confirm-delete" class="modal-backdrop hidden" role="presentation" aria-hidden="true">
+    <div class="modal-dialog" style="max-width:380px;text-align:center;" role="dialog" aria-modal="true" aria-labelledby="confirm-delete-title">
+      <h2 id="confirm-delete-title" style="margin-bottom:10px;">Xoá bot</h2>
+      <p id="confirm-delete-msg" style="color:#374151;margin-bottom:22px;">Bạn có chắc chắn muốn xoá bot này không?</p>
+      <div class="modal-actions" style="justify-content:center;">
+        <button type="button" id="confirm-delete-cancel" class="btn-ghost">Huỷ</button>
+        <button type="button" id="confirm-delete-ok" class="btn-danger">Xoá</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>
