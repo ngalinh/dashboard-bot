@@ -329,21 +329,22 @@ function tryServeBotUiStatic(req, res, next) {
   res.sendFile(resolved, (err) => (err ? next(err) : undefined));
 }
 
-botRouter.use('/:botId', tryServeBotUiStatic);
-botRouter.use('/:botId', (req, res, next) => {
-  const botId = req.params.botId;
-  const bot = service.getBot(botId);
-  if (!bot) {
-    return res.status(404).type('text/plain; charset=utf-8').send(botMissingPlainMessage(botId));
-  }
-  if (bot.status !== 'running' || !bot.port) {
-    return res
-      .status(503)
-      .type('text/plain; charset=utf-8')
-      .send(
-        `Bot «${botId}» chưa chạy (trạng thái: ${bot.status || 'unknown'}). Vào /admin → Quản lý bot → Restart hoặc xem log PM2.`
-      );
-  }
+/**
+ * Mỗi bot dùng lại MỘT proxy. KHÔNG gọi createProxyMiddleware trong từng request:
+ * http-proxy-middleware v3 gắn listener 'upgrade'/'close' vào server cho mỗi
+ * instance và không gỡ ra → rò rỉ bộ nhớ (~3.7KB/request, từng lên >1GB sau 9 ngày).
+ * Tạo lại khi bot đổi port.
+ */
+const botProxies = new Map();
+function proxyForBot(botId, port) {
+  const cached = botProxies.get(botId);
+  if (cached && cached.port === port) return cached.proxy;
+  const proxy = createBotProxy(botId, port);
+  botProxies.set(botId, { port, proxy });
+  return proxy;
+}
+
+function createBotProxy(botId, port) {
   /** API và asset động — proxy tới bot; bỏ tiền tố /b/{id} (không phân biệt hoa/thường trong URL). */
   const stripBotPrefix = (reqPath) => {
     if (typeof reqPath !== 'string' || !botId) return reqPath;
@@ -367,11 +368,11 @@ botRouter.use('/:botId', (req, res, next) => {
     }
     return reqPath;
   };
-  const proxy = createProxyMiddleware({
-    target: `http://127.0.0.1:${bot.port}`,
+  return createProxyMiddleware({
+    target: `http://127.0.0.1:${port}`,
     changeOrigin: true,
     ws: true,
-    agent: agentForBotPort(bot.port),
+    agent: agentForBotPort(port),
     pathRewrite: (reqPath, req) => stripBotPrefix(reqPath || req.url || ''),
     /**
      * Log lỗi proxy rõ ràng (upstream down/reset/timeout…).
@@ -396,7 +397,7 @@ botRouter.use('/:botId', (req, res, next) => {
         const msg = err instanceof Error ? err.message : String(err);
         console.error('[platform/proxy]', 'bot request failed', {
           botId,
-          target: `http://127.0.0.1:${bot.port}`,
+          target: `http://127.0.0.1:${port}`,
           method: req.method,
           url: req.originalUrl || req.url,
           code: code || undefined,
@@ -424,7 +425,7 @@ botRouter.use('/:botId', (req, res, next) => {
             botId,
             method: req.method,
             url: req.originalUrl || req.url,
-            target: `http://127.0.0.1:${bot.port}`,
+            target: `http://127.0.0.1:${port}`,
           });
         }
       },
@@ -440,7 +441,24 @@ botRouter.use('/:botId', (req, res, next) => {
       },
     },
   });
-  proxy(req, res, next);
+}
+
+botRouter.use('/:botId', tryServeBotUiStatic);
+botRouter.use('/:botId', (req, res, next) => {
+  const botId = req.params.botId;
+  const bot = service.getBot(botId);
+  if (!bot) {
+    return res.status(404).type('text/plain; charset=utf-8').send(botMissingPlainMessage(botId));
+  }
+  if (bot.status !== 'running' || !bot.port) {
+    return res
+      .status(503)
+      .type('text/plain; charset=utf-8')
+      .send(
+        `Bot «${botId}» chưa chạy (trạng thái: ${bot.status || 'unknown'}). Vào /admin → Quản lý bot → Restart hoặc xem log PM2.`
+      );
+  }
+  proxyForBot(bot.id, bot.port)(req, res, next);
 });
 app.use('/b', botRouter);
 
